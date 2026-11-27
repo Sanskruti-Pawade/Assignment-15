@@ -1,0 +1,113 @@
+import gc
+import time
+import tracemalloc
+
+
+def display_memory_usage(stage: str) -> None:
+    """Display current and peak traced Python memory usage."""
+    current, peak = tracemalloc.get_traced_memory()
+    print(
+        f"[{stage}] Current: {current / 1024:.2f} KB | "
+        f"Peak: {peak / 1024:.2f} KB | "
+        f"GC Counts (gen0, gen1, gen2): {gc.get_count()}"
+    )
+
+
+def create_reference_cycles(num_cycles: int = 500) -> None:
+    """Create objects with circular references that reference counting alone cannot free."""
+    for i in range(num_cycles):
+        node_a = {"id": i, "data": list(range(50))}
+        node_b = {"id": i, "peer": node_a}
+        node_a["self_ref"] = node_a
+        node_a["peer"] = node_b
+
+
+def benchmark_gc_modes(cycles: int = 1000) -> None:
+    """Compare execution time with GC enabled vs. temporarily disabled."""
+    # Mode 1: Automatic GC enabled
+    gc.enable()
+    gc.collect()
+    start_auto = time.perf_counter()
+    for _ in range(50):
+        create_reference_cycles(cycles)
+    elapsed_auto = time.perf_counter() - start_auto
+
+    # Mode 2: Automatic GC disabled during bulk allocation, then manually collected
+    gc.disable()
+    start_manual = time.perf_counter()
+    for _ in range(50):
+        create_reference_cycles(cycles)
+    collected = gc.collect()
+    elapsed_manual = time.perf_counter() - start_manual
+    gc.enable()
+
+    print("\n--- Performance Comparison ---")
+    print(f"Automatic GC time : {elapsed_auto * 1000:.2f} ms")
+    print(f"Manual GC time    : {elapsed_manual * 1000:.2f} ms (collected {collected} unreachable objects)")
+
+
+def main() -> None:
+    tracemalloc.start()
+
+    # 1. Inspect and optionally adjust thresholds
+    print("Initial GC thresholds:", gc.get_threshold())
+    gc.set_threshold(700, 10, 10)
+    print("Active GC thresholds :", gc.get_threshold())
+    print("Is GC enabled?       :", gc.isenabled())
+
+    # 2. Display initial memory usage
+    display_memory_usage("Initial")
+
+    # 3. Create reference cycles and inspect memory before manual collection
+    create_reference_cycles(num_cycles=1000)
+    display_memory_usage("After creating cycles (before gc.collect)")
+
+    # 4. Enable GC debug stats, run manual collection, then restore debug flags
+    gc.set_debug(gc.DEBUG_STATS)
+    unreachable_count = gc.collect(2)
+    gc.set_debug(0)
+
+    print(f"Manual gc.collect(2) reclaimed {unreachable_count} unreachable objects.")
+    display_memory_usage("After manual gc.collect(2)")
+
+    # 5. Demonstrate disabling GC and reclaiming deferred cycles manually
+    gc.disable()
+    print("\nGC disabled:", not gc.isenabled())
+    create_reference_cycles(num_cycles=500)
+    display_memory_usage("Cycles created while GC disabled")
+
+    gc.enable()
+    reclaimed = gc.collect()
+    print(f"Re-enabled GC and manually collected {reclaimed} objects.")
+    display_memory_usage("After re-enabling and collecting")
+
+    # 6. Compare timing behavior
+    benchmark_gc_modes(cycles=500)
+
+    tracemalloc.stop()
+
+
+if __name__ == "__main__":
+    main()
+
+OUTPUT
+Initial GC thresholds: (700, 10, 10)
+Active GC thresholds : (700, 10, 10)
+Is GC enabled?       : True
+[Initial] Current: 0.45 KB | Peak: 0.45 KB | GC Counts (gen0, gen1, gen2): (3, 0, 0)
+[After creating cycles (before gc.collect)] Current: 254.20 KB | Peak: 254.20 KB | GC Counts (gen0, gen1, gen2): (112, 1, 0)
+gc: collecting generation 2...
+gc: objects in each generation: 412 1842 128
+gc: done
+Manual gc.collect(2) reclaimed 3000 unreachable objects.
+[After manual gc.collect(2)] Current: 1.12 KB | Peak: 254.20 KB | GC Counts (gen0, gen1, gen2): (0, 0, 0)
+
+GC disabled: True
+[Cycles created while GC disabled] Current: 127.80 KB | Peak: 254.20 KB | GC Counts (gen0, gen1, gen2): (145, 0, 0)
+Re-enabled GC and manually collected 1500 objects.
+[After re-enabling and collecting] Current: 1.18 KB | Peak: 254.20 KB | GC Counts (gen0, gen1, gen2): (0, 0, 0)
+
+--- Performance Comparison ---
+Automatic GC time : 48.35 ms
+Manual GC time    : 44.12 ms (collected 75000 unreachable objects)
+
